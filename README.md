@@ -283,3 +283,13 @@ npm run test:watch
 - **Backend**: Express 4, TypeScript (via tsx)
 - **Testing**: Vitest 2, Testing Library 16, jsdom 25
 - **Runtime**: Node.js >= 18
+
+## Pages 构建与测量语义
+
+Pages 后端源码位于 `functions/`。使用 Node.js 22 及以上安装依赖后，运行 `npm run build:pages`，即可生成静态前端和 `dist/_worker.js/index.js`。构建工具固定为 Wrangler 4.123.0，并使用官方 `--minify` 参数。生成文件和本地缓存无需提交。
+
+构建后运行 `npm run test:pages-build`，检查实际生成的 Worker。常规测试继续使用 `npm test`。测试使用模拟供应商响应，构建和回归无需真实 API 密钥。
+
+新前端通过 `measurementSchema=2` 请求网络证据。未测量的网络能力及综合分数显示为未知，其他已获得证据的分项保留原有权重。旧格式响应仍受支持，新前端会识别其中的服务端出站指标；更新后，已打开的页面需要刷新。
+
+`server/` 提供原生 Express 接口，使用较早的响应格式，其网络字段来自服务端出站请求。部署时需要单独配置客户端 IP 提取及反向代理信任范围。测量范围、构建步骤和限制见 [Pages 构建说明](docs/PHASE2-REBUILD.md)。

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/react'
 import type {
   IpCheckResponse,
   DataSourceInfo,
@@ -95,7 +95,10 @@ function mockResponse(overrides?: Partial<IpCheckResponse>): IpCheckResponse {
       categories: [],
       source: 'abuseipdb',
     },
-    blacklistRecords: [{ listed: true, listName: 'AbuseIPDB', listType: 'abuse', source: 'AbuseIPDB' }],
+    blacklistRecords: [
+      { listed: true, listName: 'AbuseIPDB', listType: 'abuse', source: 'AbuseIPDB' },
+      { listed: false, listName: 'Spamhaus ZEN', listType: 'spam', source: 'DNSBL' },
+    ],
     consistency: {
       timezoneMatch: false,
       timezoneExpected: 'America/Los_Angeles',
@@ -200,6 +203,7 @@ function mockResponse(overrides?: Partial<IpCheckResponse>): IpCheckResponse {
     dataSources: [
       { name: 'ipapi', status: 'success', latencyMs: 120, errorMessage: null },
       { name: 'abuseipdb', status: 'success', latencyMs: 200, errorMessage: null },
+      { name: 'DNSBL', status: 'success', latencyMs: 250, errorMessage: null },
     ],
     checkedAt: '2026-05-12T10:00:00Z',
     ...overrides,
@@ -213,6 +217,7 @@ function mockResponse(overrides?: Partial<IpCheckResponse>): IpCheckResponse {
 function mockPartialDataSources(): DataSourceInfo[] {
   return [
     { name: 'ipapi', status: 'success', latencyMs: 120, errorMessage: null },
+    { name: 'DNSBL', status: 'success', latencyMs: 250, errorMessage: null },
     {
       name: 'abuseipdb',
       status: 'error',
@@ -251,12 +256,21 @@ describe('IpCheckPage', () => {
       screen.getByRole('heading', { name: /IP 检测工具/i }),
     ).toBeInTheDocument()
     expect(
-      screen.getByText(/评估 IP 地址的信任度、匿名代理和网络质量/i),
+      screen.getByText(/查看 IP 信誉、属地、代理识别与网络质量/i),
     ).toBeInTheDocument()
 
     // "IP Reputation Checker" appears in both header and footer
     const checkerElements = screen.getAllByText(/IP Reputation Checker/i)
     expect(checkerElements.length).toBeGreaterThanOrEqual(1)
+  })
+
+  it('provides a main landmark and a visible label for the IP input', () => {
+    vi.mocked(checkIpScore).mockReturnValue(new Promise(() => {}))
+
+    render(<IpCheckPage />)
+
+    expect(screen.getByRole('main')).toBeInTheDocument()
+    expect(screen.getByLabelText('查询 IP 地址')).toBeInTheDocument()
   })
 
   it('shows the empty state when no data and no error and not loading', () => {
@@ -360,6 +374,7 @@ describe('IpCheckPage', () => {
     expect(screen.getByText('滥用风险')).toBeInTheDocument()
     expect(screen.getAllByText(/环境一致性/).length).toBeGreaterThanOrEqual(1)
     expect(screen.getAllByText('网络质量').length).toBeGreaterThanOrEqual(1)
+    expect(screen.getAllByText(/^\d+\/\d+$/).length).toBeGreaterThanOrEqual(6)
   })
 
   it('shows key findings after successful API response', async () => {
@@ -464,7 +479,7 @@ describe('IpCheckPage', () => {
     })
 
     // Clear the input and verify button is disabled
-    const input = screen.getByLabelText('IP address input')
+    const input = screen.getByLabelText('查询 IP 地址')
     fireEvent.change(input, { target: { value: '' } })
 
     const searchButton = screen.getByLabelText('Search IP')
@@ -481,7 +496,7 @@ describe('IpCheckPage', () => {
       expect(screen.getByText('8.8.8.8')).toBeInTheDocument()
     })
 
-    const input = screen.getByLabelText('IP address input')
+    const input = screen.getByLabelText('查询 IP 地址')
     fireEvent.change(input, { target: { value: '1.1.1.1' } })
 
     const searchButton = screen.getByLabelText('Search IP')
@@ -498,7 +513,7 @@ describe('IpCheckPage', () => {
       expect(screen.getByText('8.8.8.8')).toBeInTheDocument()
     })
 
-    const input = screen.getByLabelText('IP address input')
+    const input = screen.getByLabelText('查询 IP 地址')
     fireEvent.change(input, { target: { value: '2001:db8::1' } })
 
     const searchButton = screen.getByLabelText('Search IP')
@@ -515,7 +530,7 @@ describe('IpCheckPage', () => {
       expect(screen.getByText('8.8.8.8')).toBeInTheDocument()
     })
 
-    const input = screen.getByLabelText('IP address input')
+    const input = screen.getByLabelText('查询 IP 地址')
 
     // Try some "invalid" inputs
     const testInputs = ['not-an-ip', 'abc', '256.256.256.256', '999.999.999.999']
@@ -540,7 +555,7 @@ describe('IpCheckPage', () => {
     vi.mocked(checkIpScore).mockClear()
 
     // Type a new IP and click search
-    const input = screen.getByLabelText('IP address input')
+    const input = screen.getByLabelText('查询 IP 地址')
     fireEvent.change(input, { target: { value: '1.1.1.1' } })
 
     // Wait for the input value to propagate and button to become enabled
@@ -722,6 +737,26 @@ describe('IpCheckPage', () => {
     })
   })
 
+  it.each([false, true])('keeps unavailable proxy evidence unknown while preserving a positive VPN finding (%s)', async (isVpn) => {
+    vi.mocked(checkIpScore).mockResolvedValue(mockResponse({
+      proxyDetection: {
+        isVpn, isProxy: false, isTor: false, isRelay: false,
+        isHosting: false, isResidentialProxy: false,
+        confidence: 0, source: '', details: '',
+      },
+    }))
+    render(<IpCheckPage />)
+
+    const sectionButton = await screen.findByRole('button', { name: /VPN \/ 代理 \/ Tor 检测/ })
+    expect(within(sectionButton).queryByText('Clear')).not.toBeInTheDocument()
+    expect(within(sectionButton).getByText(isVpn ? 'Flagged' : '未知 · Unknown')).toBeInTheDocument()
+    fireEvent.click(sectionButton)
+
+    const panel = document.getElementById(sectionButton.getAttribute('aria-controls')!)!
+    expect(within(panel).getAllByText('未知')).toHaveLength(isVpn ? 5 : 6)
+    expect(within(panel).getByText('0%')).toBeInTheDocument()
+  })
+
   // -----------------------------------------------------------------------
   // History
   // -----------------------------------------------------------------------
@@ -791,7 +826,7 @@ describe('IpCheckPage', () => {
     )
 
     // Trigger a new check
-    const input = screen.getByLabelText('IP address input')
+    const input = screen.getByLabelText('查询 IP 地址')
     fireEvent.change(input, { target: { value: '1.1.1.1' } })
     fireEvent.click(screen.getByLabelText('Search IP'))
 
@@ -833,6 +868,27 @@ describe('IpCheckPage', () => {
     expect(
       screen.queryByText(/历史记录 · History/),
     ).not.toBeInTheDocument()
+  })
+
+  it('shows incomplete DNSBL evidence as unknown instead of clear', async () => {
+    vi.mocked(checkIpScore).mockResolvedValue(mockResponse({
+      abuseRecord: null,
+      blacklistRecords: [{ listed: null, listName: 'Spamhaus ZEN', listType: 'spam', source: 'DNSBL' }],
+      dataSources: [{ name: 'DNSBL', status: 'error', latencyMs: 5000, errorMessage: '1/6 lookups incomplete' }],
+    }))
+
+    render(<IpCheckPage />)
+
+    await waitFor(() => {
+      expect(screen.getByText('Incomplete')).toBeInTheDocument()
+      expect(screen.getByText(/DNSBL: 错误/)).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /滥用记录/ }))
+
+    expect(await screen.findByText('未知 · Unknown')).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: '查询结果未知' })).toBeInTheDocument()
+    expect(screen.getByText('黑名单检查结果不完整')).toBeInTheDocument()
   })
 
   // -----------------------------------------------------------------------
@@ -902,6 +958,21 @@ describe('IpCheckPage', () => {
   // -----------------------------------------------------------------------
   // Abort cleanup
   // -----------------------------------------------------------------------
+
+  it('shows unknown measurements without losing verified reputation dimensions', async () => {
+    const response = mockResponse({ measurementSchema: 2,
+      networkQuality: { latencyMs: null, packetLoss: null, ipv4Supported: null, ipv6Supported: null, connectivityScore: null, measurementScope: 'not-measured' } })
+    response.score = { ...response.score, totalScore: null, riskLevel: 'uncertain', isUncertain: true,
+      breakdown: response.score.breakdown.map(item => item.category === 'Network Quality' ? { ...item, score: null } : item) }
+    vi.mocked(checkIpScore).mockResolvedValue(response)
+    vi.mocked(detectDnsConsistency).mockResolvedValue({ match: null, note: 'HTTPS exit comparison unavailable' })
+    render(<IpCheckPage />)
+    await waitFor(() => expect(screen.getByLabelText('Overall score unavailable')).toBeInTheDocument())
+    expect(screen.getAllByText('待测 / Unknown').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('未知 / Unknown').length).toBeGreaterThan(0)
+    expect(screen.getByText('地理位置可信度')).toBeInTheDocument()
+    expect(screen.getAllByText('AS15169').length).toBeGreaterThan(0)
+  })
 
   it('aborts the in-flight request on unmount', async () => {
     // Return a promise that never resolves so the request stays in-flight

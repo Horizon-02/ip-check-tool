@@ -13,6 +13,7 @@ import {
   Server,
   AlertTriangle,
   CheckCircle,
+  CircleHelp,
   XCircle,
   Clock,
   ChevronDown,
@@ -61,7 +62,7 @@ import { calculateIpScore } from '../lib/ipScore'
 
 interface HistoryEntry {
   ip: string
-  totalScore: number
+  totalScore: number | null
   riskLevel: RiskLevel
   location: string
   checkedAt: string
@@ -120,8 +121,8 @@ const RISK_CONFIG: Record<RiskLevel, RiskLevelConfig> = {
     dotClass: 'bg-accent-teal',
     badgeClass:
       'bg-accent-teal/15 text-accent-teal border-accent-teal/30',
-    ringColor: '#2dd4bf',
-    barColor: '#2dd4bf',
+    ringColor: '#303036',
+    barColor: '#303036',
     textClass: 'text-accent-teal',
   },
   good: {
@@ -129,8 +130,8 @@ const RISK_CONFIG: Record<RiskLevel, RiskLevelConfig> = {
     labelZh: '良好',
     dotClass: 'bg-accent-blue',
     badgeClass: 'bg-accent-blue/15 text-accent-blue border-accent-blue/30',
-    ringColor: '#60a5fa',
-    barColor: '#60a5fa',
+    ringColor: '#62626a',
+    barColor: '#62626a',
     textClass: 'text-accent-blue',
   },
   caution: {
@@ -139,26 +140,26 @@ const RISK_CONFIG: Record<RiskLevel, RiskLevelConfig> = {
     dotClass: 'bg-accent-amber',
     badgeClass:
       'bg-accent-amber/15 text-accent-amber border-accent-amber/30',
-    ringColor: '#fbbf24',
-    barColor: '#fbbf24',
+    ringColor: '#45454b',
+    barColor: '#45454b',
     textClass: 'text-accent-amber',
   },
   high_risk: {
     label: 'High Risk',
     labelZh: '高风险',
-    dotClass: 'bg-orange-400',
-    badgeClass: 'bg-orange-400/15 text-orange-400 border-orange-400/30',
-    ringColor: '#fb923c',
-    barColor: '#fb923c',
-    textClass: 'text-orange-400',
+    dotClass: 'bg-ash-300',
+    badgeClass: 'bg-ash-900 text-ash-300 border-ash-700',
+    ringColor: '#303036',
+    barColor: '#303036',
+    textClass: 'text-ash-300',
   },
   not_recommended: {
     label: 'Not Recommended',
     labelZh: '不推荐',
     dotClass: 'bg-accent-rose',
     badgeClass: 'bg-accent-rose/15 text-accent-rose border-accent-rose/30',
-    ringColor: '#f43f5e',
-    barColor: '#f43f5e',
+    ringColor: '#151515',
+    barColor: '#151515',
     textClass: 'text-accent-rose',
   },
   uncertain: {
@@ -166,8 +167,8 @@ const RISK_CONFIG: Record<RiskLevel, RiskLevelConfig> = {
     labelZh: '不确定',
     dotClass: 'bg-ash-400',
     badgeClass: 'bg-ash-500/20 text-ash-300 border-ash-500/30',
-    ringColor: '#7d7d8f',
-    barColor: '#7d7d8f',
+    ringColor: '#92929a',
+    barColor: '#92929a',
     textClass: 'text-ash-400',
   },
 }
@@ -250,7 +251,10 @@ function formatLatency(ms: number | null): string {
 
 function getPartialWarnings(dataSources: DataSourceInfo[]): string[] {
   const failed = dataSources.filter(
-    (ds) => ds.status === 'error' || ds.status === 'timeout',
+    (ds) => ds.status === 'error'
+      || ds.status === 'timeout'
+      || ds.status === 'rate_limited'
+      || ((ds.name === 'DNSBL' || ds.name === 'AbuseIPDB') && ds.status === 'not_configured'),
   )
   return failed.map(
     (ds) =>
@@ -258,6 +262,17 @@ function getPartialWarnings(dataSources: DataSourceInfo[]): string[] {
         ds.errorMessage ? ` — ${ds.errorMessage}` : ''
       }`,
   )
+}
+
+function isBlacklistIncomplete(data: Pick<IpCheckResponse, 'abuseRecord' | 'blacklistRecords' | 'dataSources'>): boolean {
+  const dnsblStatus = data.dataSources.find((source) => source.name === 'DNSBL')
+  const abuseStatus = data.dataSources.find((source) => source.name === 'AbuseIPDB')
+  const dnsblRecords = data.blacklistRecords.filter((record) => record.source === 'DNSBL')
+  const dnsblIncomplete = data.blacklistRecords.some((record) => record.listed === null)
+    || Boolean(dnsblStatus
+      ? dnsblStatus.status !== 'success' || dnsblRecords.length === 0
+      : data.dataSources.length > 0)
+  return dnsblIncomplete || data.abuseRecord === null || Boolean(abuseStatus && abuseStatus.status !== 'success')
 }
 
 // ---------------------------------------------------------------------------
@@ -271,7 +286,7 @@ function ScoreRing({
   size = 160,
   strokeWidth = 10,
 }: {
-  score: number
+  score: number | null
   riskLevel: RiskLevel
   size?: number
   strokeWidth?: number
@@ -279,7 +294,7 @@ function ScoreRing({
   const cfg = getRiskConfig(riskLevel)
   const radius = (size - strokeWidth) / 2
   const circumference = 2 * Math.PI * radius
-  const offset = circumference * (1 - Math.min(score, 100) / 100)
+  const offset = circumference * (1 - Math.min(score ?? 0, 100) / 100)
 
   return (
     <div className="relative inline-flex items-center justify-center">
@@ -287,7 +302,7 @@ function ScoreRing({
         width={size}
         height={size}
         className="-rotate-90"
-        aria-label={`Score: ${score} out of 100`}
+        aria-label={score === null ? 'Overall score unavailable' : `Score: ${score} out of 100`}
       >
         {/* Background track */}
         <circle
@@ -295,7 +310,7 @@ function ScoreRing({
           cy={size / 2}
           r={radius}
           fill="none"
-          stroke="#2a2a33"
+          stroke="#e7e7ea"
           strokeWidth={strokeWidth}
         />
         {/* Foreground arc */}
@@ -313,10 +328,10 @@ function ScoreRing({
         />
       </svg>
       <div className="absolute inset-0 flex flex-col items-center justify-center">
-        <span className="text-4xl font-bold tracking-tight" style={{ color: cfg.ringColor }}>
-          {score}
+        <span className="text-5xl font-semibold tracking-tight tabular-nums" style={{ color: cfg.ringColor }}>
+          {score ?? '—'}
         </span>
-        <span className="text-xs text-ash-400 mt-0.5">/ 100</span>
+        <span className="text-xs text-ash-400 mt-0.5">{score === null ? '待测 / Unknown' : '/ 100'}</span>
       </div>
     </div>
   )
@@ -345,11 +360,11 @@ function ScoreBar({
 }: {
   label: string
   labelZh: string
-  score: number
+  score: number | null
   maxScore: number
   riskLevel: RiskLevel
 }) {
-  const pct = Math.min((score / maxScore) * 100, 100)
+  const pct = score === null ? 0 : Math.min((score / maxScore) * 100, 100)
   const cfg = getRiskConfig(riskLevel)
   return (
     <div className="space-y-1.5">
@@ -359,7 +374,7 @@ function ScoreBar({
           <span className="text-ash-500 ml-1.5 hidden sm:inline">· {label}</span>
         </span>
         <span className="font-mono text-xs tabular-nums text-ash-300">
-          {score}/{maxScore}
+          {score === null ? '待测 / Unknown' : `${score}/${maxScore}`}
         </span>
       </div>
       <div className="w-full h-2 bg-ash-800 rounded-full overflow-hidden">
@@ -393,26 +408,28 @@ function ExpandableSection({
 
   return (
     <div className="glass-card overflow-hidden">
+      <h2>
       <button
         onClick={() => setOpen((o) => !o)}
-        className="w-full flex items-center justify-between px-5 py-4 text-left transition-colors hover:bg-white/[0.02]"
+        className="flex w-full items-center gap-3 px-4 py-4 text-left transition-colors hover:bg-white/[0.02] sm:px-5"
         aria-expanded={open}
         aria-controls={id}
       >
-        <div className="flex items-center gap-3">
+        <div className="flex min-w-0 flex-1 items-center gap-3">
           <span className="text-ash-400 shrink-0">{icon}</span>
-          <span className="text-sm font-medium text-ash-100">
+          <span className="min-w-0 flex-1 text-sm font-medium text-ash-100">
             {titleZh}
             <span className="text-ash-500 ml-2 hidden sm:inline">· {title}</span>
           </span>
-          {badge && <span className="ml-2">{badge}</span>}
         </div>
+        {badge && <span className="shrink-0 whitespace-nowrap">{badge}</span>}
         {open ? (
           <ChevronUp className="w-4 h-4 text-ash-400 shrink-0" />
         ) : (
           <ChevronDown className="w-4 h-4 text-ash-400 shrink-0" />
         )}
       </button>
+      </h2>
       <div
         id={id}
         className={`transition-all duration-300 ease-out ${
@@ -455,7 +472,8 @@ function DetailRow({
 }
 
 /** Boolean indicator with icon */
-function BoolIndicator({ ok }: { ok: boolean }) {
+function BoolIndicator({ ok }: { ok: boolean | null }) {
+  if (ok === null) return <span className="inline-flex items-center gap-1 text-ash-400"><CircleHelp className="w-3.5 h-3.5" /><span className="text-xs">未知 / Unknown</span></span>
   return ok ? (
     <span className="inline-flex items-center gap-1 text-accent-teal">
       <CheckCircle className="w-3.5 h-3.5" />
@@ -528,7 +546,7 @@ function NetworkTypeBadge({ type }: { type: NetworkType }) {
     business: 'bg-accent-blue/15 text-accent-blue border-accent-blue/30',
     mobile: 'bg-accent-purple/15 text-accent-purple border-accent-purple/30',
     datacenter: 'bg-accent-rose/15 text-accent-rose border-accent-rose/30',
-    hosting: 'bg-orange-400/15 text-orange-400 border-orange-400/30',
+    hosting: 'bg-ash-900 text-ash-300 border-ash-800',
     education: 'bg-accent-amber/15 text-accent-amber border-accent-amber/30',
     unknown: 'bg-ash-500/20 text-ash-300 border-ash-500/30',
   }
@@ -642,11 +660,16 @@ function ProxySection({
           >
             {proxy[f.key] ? (
               <AlertTriangle className="w-3.5 h-3.5" />
+            ) : proxy.confidence <= 0 ? (
+              <CircleHelp className="w-3.5 h-3.5" />
             ) : (
               <CheckCircle className="w-3.5 h-3.5" />
             )}
             <span>{f.labelZh}</span>
-            <span className="hidden sm:inline text-[10px] opacity-60">· {f.label}</span>
+            <span className="hidden sm:inline text-[10px]">· {f.label}</span>
+            {!proxy[f.key] && proxy.confidence <= 0 && (
+              <span className="ml-auto text-[10px]">未知</span>
+            )}
           </div>
         ))}
       </div>
@@ -692,9 +715,9 @@ function AbuseSection({
     <div className="space-y-4">
       {/* Abuse record */}
       <div>
-        <h4 className="text-xs font-semibold text-ash-400 uppercase tracking-wider mb-3">
+        <h3 className="text-xs font-semibold text-ash-400 uppercase tracking-wider mb-3">
           滥用记录 · Abuse Record
-        </h4>
+        </h3>
         {abuse ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6">
             <DetailRow
@@ -748,30 +771,33 @@ function AbuseSection({
 
       {/* Blacklist */}
       <div>
-        <h4 className="text-xs font-semibold text-ash-400 uppercase tracking-wider mb-3">
+        <h3 className="text-xs font-semibold text-ash-400 uppercase tracking-wider mb-3">
           黑名单 · Blacklist
-        </h4>
+        </h3>
         {blacklistRecords.length > 0 ? (
           <div className="space-y-1.5">
             {blacklistRecords.map((r, i) => (
               <div
                 key={i}
                 className={`flex items-center justify-between px-3 py-2 rounded-lg text-xs ${
-                  r.listed
+                  r.listed === true
                     ? 'bg-accent-rose/8 border border-accent-rose/15'
                     : 'bg-ash-800/20 border border-ash-800/30'
                 }`}
               >
                 <div className="flex items-center gap-2">
-                  <StatusDot
-                    status={r.listed ? 'error' : 'success'}
-                  />
+                  {r.listed === null
+                    ? <span role="img" aria-label="查询结果未知" className="h-2 w-2 rounded-full bg-ash-500" />
+                    : <StatusDot status={r.listed ? 'error' : 'success'} />}
                   <span className="text-ash-200">{r.listName}</span>
                   <span className="text-ash-500 hidden sm:inline">
                     · {r.listType}
                   </span>
                 </div>
-                <span className="text-ash-500">{r.source}</span>
+                <span className={r.listed === null ? 'text-ash-400' : 'text-ash-500'}>
+                  {r.listed === null ? '未知 · Unknown' : r.listed ? '已列入 · Listed' : '未列入 · Not listed'}
+                  <span className="ml-2 text-ash-600">{r.source}</span>
+                </span>
               </div>
             ))}
             {listedCount > 0 && (
@@ -842,13 +868,13 @@ function ConsistencySection({
         }
       />
       <DetailRow
-        label="DNS Match"
-        labelZh="DNS 匹配"
+        label="HTTPS Exit Comparison"
+        labelZh="另一 HTTPS 请求的出口对比"
         value={<BoolIndicator ok={consistency.dnsMatch} />}
       />
       <DetailRow
-        label="DNS Note"
-        labelZh="DNS 说明"
+        label="Connection Note"
+        labelZh="连接出口说明"
         value={
           <span className="text-xs text-ash-400">
             {consistency.dnsNote || '--'}
@@ -916,7 +942,7 @@ function NetworkQualitySection({
         label="Connectivity Score"
         labelZh="连接质量评分"
         value={
-          <span className="font-mono">{quality.connectivityScore}/10</span>
+          <span className="font-mono">{quality.connectivityScore == null ? '待测 / Unknown' : `${quality.connectivityScore}/10`}</span>
         }
       />
     </div>
@@ -979,7 +1005,7 @@ export function IpCheckPage() {
 
       setData((prev) => {
         if (!prev || !prev.consistency) return prev
-        const webrtcMatch = webrtcIp ? webrtcIp === prev.ip : false
+        const webrtcMatch = webrtcIp ? webrtcIp === prev.ip : null
         const updatedConsistency = {
           ...prev.consistency,
           webrtcMatch,
@@ -1007,9 +1033,20 @@ export function IpCheckPage() {
     // Check for partial failures
     if (result.dataSources && result.dataSources.length > 0) {
       const warnings = getPartialWarnings(result.dataSources)
+      if (result.blacklistRecords.some((record) => record.listed === null)
+        && !warnings.some((warning) => warning.startsWith('DNSBL:'))) {
+        warnings.push('DNSBL: 查询结果未知 (DNSBL results are incomplete)')
+      }
+      if (result.abuseRecord === null && !warnings.some((warning) => warning.startsWith('AbuseIPDB:'))) {
+        warnings.push('AbuseIPDB: 未获得有效滥用记录 (no valid abuse record)')
+      }
       setPartialWarnings(warnings)
     } else {
-      setPartialWarnings([])
+      setPartialWarnings(result.abuseRecord === null
+        ? ['AbuseIPDB: 未获得有效滥用记录 (no valid abuse record)']
+        : result.blacklistRecords.some((record) => record.listed === null)
+          ? ['DNSBL: 查询结果未知 (DNSBL results are incomplete)']
+          : [])
     }
 
     // Save to history
@@ -1128,7 +1165,10 @@ export function IpCheckPage() {
   const totalFailedSources = useMemo(
     () =>
       data?.dataSources?.filter(
-        (ds) => ds.status === 'error' || ds.status === 'timeout',
+        (ds) => ds.status === 'error'
+          || ds.status === 'timeout'
+          || ds.status === 'rate_limited'
+          || ((ds.name === 'DNSBL' || ds.name === 'AbuseIPDB') && ds.status === 'not_configured'),
       ).length ?? 0,
     [data],
   )
@@ -1141,36 +1181,39 @@ export function IpCheckPage() {
   // --- Render ---
 
   return (
-    <div className="min-h-screen bg-surface">
-      <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10">
+    <div className="min-h-screen bg-surface text-ash-50">
+      <main className="mx-auto max-w-6xl px-5 py-10 sm:px-8 sm:py-14">
         {/* ===== Header ===== */}
-        <header className="text-center mb-8">
-          <div className="flex items-center justify-center gap-3 mb-2">
-            <Shield className="w-7 h-7 sm:w-8 sm:h-8 text-accent-teal" />
-            <h1 className="text-2xl sm:text-3xl font-bold text-ash-50 tracking-tight">
+        <header className="mb-8 border-b border-ash-800 pb-7 text-left sm:mb-10 sm:pb-9">
+          <div className="mb-3 flex items-center gap-3">
+            <Shield className="h-6 w-6 text-ash-200 sm:h-7 sm:w-7" aria-hidden="true" />
+            <h1 className="text-3xl font-semibold tracking-tight text-ash-50 sm:text-4xl">
               IP 检测工具
             </h1>
           </div>
-          <p className="text-sm text-ash-400">
-            IP Reputation Checker
-            <span className="mx-2 text-ash-600">·</span>
-            评估 IP 地址的信任度、匿名代理和网络质量
+          <p className="max-w-2xl text-sm leading-6 text-ash-400 sm:text-base">
+            IP Reputation Checker <span className="mx-1 text-ash-600">·</span>
+            查看 IP 信誉、属地、代理识别与网络质量；结果用于参考，不保证第三方平台放行。
           </p>
         </header>
 
         {/* ===== Search ===== */}
-        <section className="glass-card p-4 sm:p-5 mb-6">
-          <div className="flex flex-col sm:flex-row gap-3">
-            <div className="relative flex-1">
+        <section aria-label="IP 查询" className="mb-8 border-y border-ash-800 py-5 sm:py-6">
+          <div className="mb-3 flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+            <label htmlFor="ip-address" className="text-sm font-medium text-ash-200">查询 IP 地址</label>
+            <span className="text-xs text-ash-500">支持 IPv4 与 IPv6，也可检测当前出口 IP</span>
+          </div>
+          <div className="flex min-w-0 flex-col gap-3 sm:flex-row">
+            <div className="relative min-w-0 flex-1">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-ash-500" />
               <input
+                id="ip-address"
                 type="text"
                 value={inputIp}
                 onChange={(e) => setInputIp(e.target.value)}
                 onKeyDown={handleKeyDown}
-                placeholder="输入 IP 地址 · Enter IP address (e.g. 8.8.8.8)"
-                className="w-full h-10 pl-10 pr-3 bg-ash-800/50 border border-ash-700/50 rounded-xl text-sm text-ash-100 placeholder:text-ash-500 focus:outline-none focus:ring-2 focus:ring-accent-teal/40 focus:border-accent-teal/40 transition-all font-mono"
-                aria-label="IP address input"
+                placeholder="输入 IP 地址，例如 8.8.8.8"
+                className="h-11 w-full rounded-md border border-ash-700 bg-white pl-10 pr-3 font-mono text-sm text-ash-100 placeholder:text-ash-500 transition-colors focus:border-ash-300 focus:outline-none focus:ring-2 focus:ring-ash-300/20"
                 disabled={loading}
               />
             </div>
@@ -1178,7 +1221,7 @@ export function IpCheckPage() {
               <button
                 onClick={handleSearch}
                 disabled={loading || !inputIp.trim()}
-                className="flex items-center justify-center gap-2 h-10 px-5 rounded-xl bg-accent-teal/15 text-accent-teal border border-accent-teal/25 text-sm font-medium hover:bg-accent-teal/25 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
+                className="flex min-h-11 items-center justify-center gap-2 rounded-md border border-ash-50 bg-ash-50 px-5 text-sm font-medium text-white transition-colors hover:bg-ash-200 disabled:cursor-not-allowed disabled:opacity-40"
                 aria-label="Search IP"
               >
                 <Search className="w-4 h-4" />
@@ -1187,7 +1230,7 @@ export function IpCheckPage() {
               <button
                 onClick={() => fetchData()}
                 disabled={loading}
-                className="flex items-center justify-center gap-2 h-10 px-4 rounded-xl bg-ash-800/50 text-ash-300 border border-ash-700/50 text-sm hover:bg-ash-700/50 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
+                className="flex min-h-11 items-center justify-center gap-2 rounded-md border border-ash-800 bg-white px-4 text-sm text-ash-300 transition-colors hover:bg-ash-900 disabled:cursor-not-allowed disabled:opacity-40"
                 aria-label="Auto detect current IP"
               >
                 <RefreshCw
@@ -1279,10 +1322,10 @@ export function IpCheckPage() {
 
               {/* IP Overview */}
               <div className="glass-card p-6">
-                <h3 className="text-sm font-semibold text-ash-300 mb-4 flex items-center gap-2">
+                <h2 className="text-sm font-semibold text-ash-300 mb-4 flex items-center gap-2">
                   <Globe className="w-4 h-4 text-accent-teal" />
                   IP 概览 · Overview
-                </h3>
+                </h2>
                 <div className="space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="text-xs text-ash-400">IP Address</span>
@@ -1331,10 +1374,10 @@ export function IpCheckPage() {
 
             {/* Score Dimensions */}
             <div className="glass-card p-5 sm:p-6">
-              <h3 className="text-sm font-semibold text-ash-300 mb-5 flex items-center gap-2">
+              <h2 className="text-sm font-semibold text-ash-300 mb-5 flex items-center gap-2">
                 <Activity className="w-4 h-4 text-accent-teal" />
                 评分维度 · Score Dimensions
-              </h3>
+              </h2>
               <div className="space-y-4">
                 {data.score.breakdown.map((b, i) => (
                   <ScoreBar
@@ -1343,7 +1386,7 @@ export function IpCheckPage() {
                     labelZh={b.categoryZh}
                     score={b.score}
                     maxScore={b.maxScore}
-                    riskLevel={getScoreRiskLevel(
+                    riskLevel={b.score === null ? 'uncertain' : getScoreRiskLevel(
                       b.maxScore > 0 ? (b.score / b.maxScore) * 100 : 0,
                     )}
                   />
@@ -1353,9 +1396,9 @@ export function IpCheckPage() {
               {/* Deductions list */}
               {data.score.breakdown.some((b) => b.deductions.length > 0) && (
                 <div className="mt-5 pt-4 border-t border-ash-800/40">
-                  <h4 className="text-xs font-semibold text-ash-400 uppercase tracking-wider mb-3">
+                  <h3 className="text-xs font-semibold text-ash-400 uppercase tracking-wider mb-3">
                     扣分项 · Deductions
-                  </h4>
+                  </h3>
                   <div className="space-y-2">
                     {data.score.breakdown.map(
                       (b) =>
@@ -1417,7 +1460,7 @@ export function IpCheckPage() {
                     data.proxyDetection.isProxy ||
                     data.proxyDetection.isTor
                       ? 'Flagged'
-                      : 'Clear'}
+                      : data.proxyDetection.confidence > 0 ? 'Clear' : '未知 · Unknown'}
                   </span>
                 }
               >
@@ -1429,11 +1472,11 @@ export function IpCheckPage() {
                 title="Abuse & Blacklist Records"
                 titleZh="滥用记录"
                 badge={
-                  data.abuseRecord || data.blacklistRecords.length > 0 ? (
+                  data.abuseRecord || data.blacklistRecords.length > 0 || data.dataSources.some((source) => source.name === 'DNSBL') ? (
                     <span className="text-xs text-ash-500">
-                      {data.blacklistRecords.filter((r) => r.listed).length > 0
+                      {data.blacklistRecords.filter((r) => r.listed === true).length > 0
                         ? 'Listed'
-                        : 'Clear'}
+                        : isBlacklistIncomplete(data) ? 'Incomplete' : 'Clear'}
                     </span>
                   ) : undefined
                 }
@@ -1470,10 +1513,10 @@ export function IpCheckPage() {
 
             {/* Key Findings */}
             <div className="glass-card p-5 sm:p-6">
-              <h3 className="text-sm font-semibold text-ash-300 mb-4 flex items-center gap-2">
+              <h2 className="text-sm font-semibold text-ash-300 mb-4 flex items-center gap-2">
                 <Lightbulb className="w-4 h-4 text-accent-amber" />
                 关键发现 · Key Findings
-              </h3>
+              </h2>
               <ul className="space-y-2">
                 {data.score.keyFindings.map((finding, i) => (
                   <li
@@ -1496,13 +1539,13 @@ export function IpCheckPage() {
             {/* Recommendations */}
             <div className="glass-card p-5 sm:p-6 border-l-4"
               style={{
-                borderLeftColor: scoreConfig?.ringColor ?? '#7d7d8f',
+                borderLeftColor: scoreConfig?.ringColor ?? '#92929a',
               }}
             >
-              <h3 className="text-sm font-semibold text-ash-300 mb-3 flex items-center gap-2">
-                <Shield className="w-4 h-4" style={{ color: scoreConfig?.ringColor ?? '#7d7d8f' }} />
+              <h2 className="text-sm font-semibold text-ash-300 mb-3 flex items-center gap-2">
+                <Shield className="w-4 h-4" style={{ color: scoreConfig?.ringColor ?? '#92929a' }} />
                 建议 · Recommendation
-              </h3>
+              </h2>
               <p className="text-sm text-ash-200 leading-relaxed">
                 {data.score.recommendationZh}
               </p>
@@ -1513,7 +1556,7 @@ export function IpCheckPage() {
 
             {/* Data Sources */}
             <div className="glass-card p-5 sm:p-6">
-              <h3 className="text-sm font-semibold text-ash-300 mb-4 flex items-center gap-2">
+              <h2 className="text-sm font-semibold text-ash-300 mb-4 flex items-center gap-2">
                 <Server className="w-4 h-4 text-accent-blue" />
                 数据源状态 · Data Sources
                 <span className="text-xs font-normal text-ash-500 ml-auto">
@@ -1521,7 +1564,7 @@ export function IpCheckPage() {
                     ? `${totalFailedSources}/${totalDataSources} 失败`
                     : `${totalDataSources} 个数据源`}
                 </span>
-              </h3>
+              </h2>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {data.dataSources.map((ds, i) => (
                   <div
@@ -1624,7 +1667,7 @@ export function IpCheckPage() {
                         </div>
                         <div className="flex items-center gap-3 shrink-0">
                           <span className="font-mono text-sm font-semibold" style={{ color: cfg.ringColor }}>
-                            {entry.totalScore}
+                            {entry.totalScore ?? '—'}
                           </span>
                           <span className={`text-[10px] px-2 py-0.5 rounded-full border ${cfg.badgeClass}`}>
                             {cfg.labelZh}
@@ -1643,13 +1686,15 @@ export function IpCheckPage() {
           </section>
         )}
 
-        {/* ===== Footer ===== */}
-        <footer className="mt-10 text-center text-[11px] text-ash-600">
+      </main>
+      {/* ===== Footer ===== */}
+      <footer className="border-t border-ash-800 px-5 py-5 text-left text-[11px] text-ash-600 sm:px-8">
+        <div className="mx-auto max-w-6xl">
           IP 检测工具 · IP Reputation Checker
           <span className="mx-2">|</span>
           数据仅供参考 · Data for reference only
-        </footer>
-      </div>
+        </div>
+      </footer>
     </div>
   )
 }

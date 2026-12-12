@@ -84,7 +84,7 @@ function calculateGeoTrust(
     score -= 2
   }
 
-  if (consistency && !consistency.timezoneMatch) {
+  if (consistency?.timezoneMatch === false) {
     deductions.push({
       amount: 2,
       reason: `Timezone conflict: geo reports ${geo.timezone}, browser reports ${consistency.timezoneActual}`,
@@ -405,7 +405,7 @@ function determineRiskLevel(totalScore: number, isUncertain: boolean): RiskLevel
 
 function countFailedSources(dataSources: DataSourceInfo[] | null | undefined): number {
   if (!dataSources || dataSources.length === 0) return 0
-  return dataSources.filter(ds => ds.status === 'error' || ds.status === 'timeout').length
+  return dataSources.filter(ds => ds.status === 'error' || ds.status === 'timeout' || ds.status === 'rate_limited').length
 }
 
 // ---------------------------------------------------------------------------
@@ -427,10 +427,11 @@ function buildKeyFindings(
   proxyDetection: ProxyDetection | null | undefined,
   abuseRecord: AbuseRecord | null | undefined,
   blacklistRecords: BlacklistRecord[] | null | undefined,
+  blacklistIncomplete: boolean,
   consistency: ConsistencyCheck | null | undefined,
   networkType: NetworkTypeInfo | null | undefined,
   networkQuality: NetworkQuality | null | undefined,
-  totalScore: number,
+  totalScore: number | null,
   riskLevel: RiskLevel,
   isUncertain: boolean,
   uncertaintyReason: string | null,
@@ -493,6 +494,9 @@ function buildKeyFindings(
   if (listedCount > 0) {
     en.push(`Listed on ${listedCount} blacklist(s)`)
     zh.push(`出现在 ${listedCount} 个黑名单中`)
+  } else if (blacklistIncomplete) {
+    en.push('Blacklist results incomplete')
+    zh.push('黑名单检查结果不完整')
   } else {
     en.push('Not found on any blacklist')
     zh.push('未出现在任何黑名单中')
@@ -502,7 +506,7 @@ function buildKeyFindings(
     if (consistency.timezoneMatch) {
       en.push('Browser timezone matches IP location')
       zh.push('浏览器时区与IP位置匹配')
-    } else {
+    } else if (consistency.timezoneMatch === false) {
       en.push('Browser timezone does not match IP location')
       zh.push('浏览器时区与IP位置不匹配')
     }
@@ -516,8 +520,8 @@ function buildKeyFindings(
     zh.push(`网络延迟：${networkQuality.latencyMs}毫秒`)
   }
 
-  en.push(`Overall score: ${totalScore}/100 (${riskLevel})`)
-  zh.push(`综合评分：${totalScore}/100（${RISK_LEVEL_ZH[riskLevel]}）`)
+  en.push(totalScore === null ? 'Overall score unavailable because network quality is unmeasured' : `Overall score: ${totalScore}/100 (${riskLevel})`)
+  zh.push(totalScore === null ? '网络质量尚未测量，暂不提供综合分数' : `综合评分：${totalScore}/100（${RISK_LEVEL_ZH[riskLevel]}）`)
 
   return { en, zh }
 }
@@ -597,20 +601,37 @@ export function calculateIpScore(data: CheckResult): IpScoreResult {
 
   const qualityDeductions: ScoreDeduction[] = []
   const networkQualityScore = calculateNetworkQualityScore(data.networkQuality, qualityDeductions)
+  const networkIncomplete = data.measurementSchema === 2 && data.networkQuality?.measurementScope !== 'visitor'
 
   // --- Uncertainty check ---
 
   const totalSources = data.dataSources?.length ?? 0
   const failedCount = countFailedSources(data.dataSources)
-  const isUncertain = totalSources > 0 && failedCount / totalSources > 0.5
+  const dnsblStatus = data.dataSources?.find(source => source.name === 'DNSBL')
+  const abuseStatus = data.dataSources?.find(source => source.name === 'AbuseIPDB')
+  const dnsblRecords = (data.blacklistRecords ?? []).filter(record => record.source === 'DNSBL')
+  const dnsblIncomplete = (data.blacklistRecords ?? []).some(record => record.listed === null)
+    || Boolean(dnsblStatus
+      ? dnsblStatus.status !== 'success' || dnsblRecords.length === 0
+      : totalSources > 0)
+  const abuseIncomplete = data.abuseRecord == null || Boolean(abuseStatus && abuseStatus.status !== 'success')
+  const criticalEvidenceIncomplete = dnsblIncomplete || abuseIncomplete
+  const isUncertain = (totalSources > 0 && failedCount / totalSources > 0.5) || criticalEvidenceIncomplete || networkIncomplete
 
   let uncertaintyReason: string | null = null
   if (isUncertain) {
     const failedNames = (data.dataSources ?? [])
-      .filter(ds => ds.status === 'error' || ds.status === 'timeout')
+      .filter(ds => ds.status === 'error' || ds.status === 'timeout' || ds.status === 'rate_limited')
       .map(ds => ds.name)
-    uncertaintyReason = `More than 50% of data sources failed: ${failedNames.join(', ')}`
+    uncertaintyReason = failedCount / Math.max(totalSources, 1) > 0.5
+      ? `More than 50% of data sources failed: ${failedNames.join(', ')}`
+      : `Critical abuse/DNSBL evidence is incomplete: ${[
+        ...(abuseIncomplete ? ['AbuseIPDB'] : []),
+        ...(dnsblIncomplete ? ['DNSBL'] : []),
+      ].join(', ')}`
   }
+
+  if (networkIncomplete) uncertaintyReason = 'Network quality is unmeasured for the checked IP'
 
   // --- Total and risk level ---
 
@@ -630,7 +651,7 @@ export function calculateIpScore(data: CheckResult): IpScoreResult {
     label: string
     labelZh: string
     maxScore: number
-    score: number
+    score: number | null
     deductions: ScoreDeduction[]
   }> = [
     { label: 'Geo Trust', labelZh: '地理位置可信度', maxScore: 15, score: geoTrustScore, deductions: geoDeductions },
@@ -638,7 +659,7 @@ export function calculateIpScore(data: CheckResult): IpScoreResult {
     { label: 'Proxy Risk', labelZh: '代理风险', maxScore: 25, score: proxyRiskScore, deductions: proxyDeductions },
     { label: 'Abuse Risk', labelZh: '滥用风险', maxScore: 25, score: abuseRiskScore, deductions: abuseDeductions },
     { label: 'Environment Consistency', labelZh: '环境一致性（信息参考）', maxScore: 5, score: envConsistencyScore, deductions: consistencyDeductions },
-    { label: 'Network Quality', labelZh: '网络质量', maxScore: 10, score: networkQualityScore, deductions: qualityDeductions },
+    { label: 'Network Quality', labelZh: '网络质量', maxScore: 10, score: networkIncomplete ? null : networkQualityScore, deductions: qualityDeductions },
   ]
 
   const breakdown: ScoreBreakdown[] = categoryDefs.map(cat => ({
@@ -657,10 +678,11 @@ export function calculateIpScore(data: CheckResult): IpScoreResult {
     data.proxyDetection,
     data.abuseRecord,
     data.blacklistRecords,
+    criticalEvidenceIncomplete,
     data.consistency,
     data.networkType,
     data.networkQuality,
-    totalScore,
+    networkIncomplete ? null : totalScore,
     riskLevel,
     isUncertain,
     uncertaintyReason,
@@ -669,7 +691,7 @@ export function calculateIpScore(data: CheckResult): IpScoreResult {
   const recommendation = buildRecommendation(totalScore, riskLevel)
 
   return {
-    totalScore,
+    totalScore: networkIncomplete ? null : totalScore,
     riskLevel,
     breakdown,
     keyFindings: findings.en,

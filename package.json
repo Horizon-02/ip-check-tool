@@ -8,6 +8,8 @@
     "dev:server": "tsx server/index.ts",
     "dev:all": "concurrently \"npm run dev\" \"npm run dev:server\"",
     "build": "tsc -b && vite build",
+    "build:pages": "npm run build && npx --yes wrangler@4.123.0 pages functions build functions --outdir dist/_worker.js --minify",
+    "test:pages-build": "node scripts/verify-pages.mjs",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",

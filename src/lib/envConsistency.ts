@@ -22,15 +22,12 @@ const CANDIDATE_IP_RE = /([0-9a-f]{1,4}(:[0-9a-f]{1,4}){7}|[0-9a-f]{0,4}(:[0-9a-
 export async function detectWebRtcIp(): Promise<string | null> {
   try {
     const pc = new RTCPeerConnection({ iceServers: STUN_SERVERS })
-    pc.createDataChannel('')
-    const offer = await pc.createOffer()
-    await pc.setLocalDescription(offer)
-
     return new Promise<string | null>((resolve) => {
       let settled = false
       const finish = (ip: string | null) => {
         if (settled) return
         settled = true
+        clearTimeout(timer)
         pc.close()
         resolve(ip)
       }
@@ -38,7 +35,8 @@ export async function detectWebRtcIp(): Promise<string | null> {
       const timer = setTimeout(() => finish(null), 5000)
 
       pc.onicecandidate = (event) => {
-        if (!event.candidate || settled) return
+        if (settled) return
+        if (!event.candidate) { finish(null); return }
         const candidate = event.candidate.candidate
         // Candidate format: "candidate:... typ <type> ..."
         // Only srflx (server-reflexive) proves STUN worked.
@@ -53,6 +51,10 @@ export async function detectWebRtcIp(): Promise<string | null> {
           finish(match[0])
         }
       }
+      try {
+        pc.createDataChannel('')
+        pc.createOffer().then(offer => { if (!settled) return pc.setLocalDescription(offer) }).catch(() => finish(null))
+      } catch { finish(null) }
     })
   } catch {
     return null
@@ -60,28 +62,28 @@ export async function detectWebRtcIp(): Promise<string | null> {
 }
 
 /**
- * Check DNS consistency by comparing the IP that Cloudflare sees
- * with the reported public IP. A mismatch suggests DNS-level proxying
- * or a DNS leak.
+ * Compare the HTTPS exit seen by Cloudflare with the checked IP.
+ * This request cannot observe the browser's DNS resolver or prove a DNS leak.
  */
-export async function detectDnsConsistency(reportedIp: string): Promise<{ match: boolean; note: string }> {
+export async function detectDnsConsistency(reportedIp: string): Promise<{ match: boolean | null; note: string }> {
   try {
     // Cloudflare's trace endpoint returns the IP of the TCP connection
-    const resp = await fetch('https://cloudflare.com/cdn-cgi/trace')
+    const resp = await fetch('https://cloudflare.com/cdn-cgi/trace', { signal: AbortSignal.timeout(5000) })
+    if (!resp.ok) return { match: null, note: 'HTTPS exit comparison unavailable' }
     const text = await resp.text()
     const cfIp = /ip=([^\n]+)/.exec(text)?.[1]
     if (!cfIp) {
-      return { match: false, note: 'Could not detect connection IP via Cloudflare trace' }
+      return { match: null, note: 'Could not detect connection IP via Cloudflare trace' }
     }
     const match = cfIp === reportedIp
     return {
       match,
       note: match
         ? `Connection IP (${cfIp}) matches reported IP`
-        : `Connection IP (${cfIp}) differs from reported IP (${reportedIp}) — possible DNS/proxy manipulation`,
+        : `HTTPS exit (${cfIp}) differs from checked IP (${reportedIp}); this does not establish a DNS leak`,
     }
-  } catch (e) {
-    return { match: false, note: `DNS consistency check failed: ${e instanceof Error ? e.message : 'network error'}` }
+  } catch {
+    return { match: null, note: 'HTTPS exit comparison unavailable or timed out; DNS resolver was not measured' }
   }
 }
 
@@ -108,20 +110,20 @@ export function collectBrowserSignals(
   return {
     timezoneMatch: ipTimezone
       ? normalizeTimezone(browserTz) === normalizeTimezone(ipTimezone)
-      : true,  // Don't penalize when IP timezone data unavailable
+      : null,
     timezoneExpected: ipTimezone ?? browserTz,
     timezoneActual: browserTz,
 
     languageMatch: ipLanguages
       ? arraysEqualIgnoringCase(browserLangs, ipLanguages)
-      : true,  // Don't penalize when IP language data unavailable
+      : null,
     languageExpected: ipLanguages ?? browserLangs,
     languageActual: browserLangs,
 
-    dnsMatch: false,
-    dnsNote: 'DNS check pending; call detectDnsConsistency()',
+    dnsMatch: null,
+    dnsNote: 'HTTPS exit comparison pending; DNS resolver is not measured',
 
-    webrtcMatch: false,
+    webrtcMatch: null,
     webrtcNote: 'WebRTC check pending; call detectWebRtcIp()',
   }
 }

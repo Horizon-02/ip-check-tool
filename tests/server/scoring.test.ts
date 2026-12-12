@@ -61,6 +61,8 @@ function buildCheckResult(overrides: Partial<CheckResult> = {}): CheckResult {
   const defaultDataSources: DataSourceInfo[] = [
     { name: 'ipapi.co (geo)', status: 'success', latencyMs: 100, errorMessage: null },
     { name: 'ipapi.co (security)', status: 'success', latencyMs: 100, errorMessage: null },
+    { name: 'AbuseIPDB', status: 'success', latencyMs: 100, errorMessage: null },
+    { name: 'DNSBL', status: 'success', latencyMs: 100, errorMessage: null },
     { name: 'httpbin.org', status: 'success', latencyMs: 200, errorMessage: null },
   ]
 
@@ -70,9 +72,16 @@ function buildCheckResult(overrides: Partial<CheckResult> = {}): CheckResult {
     asn: defaultAsn,
     networkType: defaultNetworkType,
     proxyDetection: defaultProxyDetection,
-    abuseRecord: null,
+    abuseRecord: {
+      confidenceScore: 0,
+      totalReports: 0,
+      lastReportedAt: null,
+      categories: [],
+      source: 'AbuseIPDB',
+    },
     blacklistRecords: [
       { listed: false, listName: 'AbuseIPDB', listType: 'abuse', source: 'AbuseIPDB' },
+      { listed: false, listName: 'Spamhaus ZEN', listType: 'spam', source: 'DNSBL' },
     ],
     consistency: null,
     networkQuality: defaultNetworkQuality,
@@ -122,12 +131,13 @@ describe('calculateIpScore', () => {
         },
         blacklistRecords: [
           { listed: true, listName: 'AbuseIPDB', listType: 'abuse', source: 'AbuseIPDB' },
-          { listed: true, listName: 'Spamhaus', listType: 'spam', source: 'Spamhaus' },
+          { listed: true, listName: 'Spamhaus', listType: 'spam', source: 'DNSBL' },
         ],
         dataSources: [
           { name: 'ipapi.co (geo)', status: 'success', latencyMs: 50, errorMessage: null },
           { name: 'ipapi.co (security)', status: 'success', latencyMs: 50, errorMessage: null },
           { name: 'AbuseIPDB', status: 'success', latencyMs: 100, errorMessage: null },
+          { name: 'DNSBL', status: 'success', latencyMs: 100, errorMessage: null },
           { name: 'httpbin.org', status: 'success', latencyMs: 200, errorMessage: null },
         ],
       }),
@@ -157,7 +167,8 @@ describe('calculateIpScore', () => {
       }),
     )
 
-    expect(vpnResult.totalScore).toBeLessThan(cleanResult.totalScore)
+    expect(cleanResult.totalScore).not.toBeNull()
+    expect(vpnResult.totalScore).toBeLessThan(cleanResult.totalScore!)
     // VPN should have a proxy deduction
     const proxyCategory = vpnResult.breakdown.find(c => c.category === 'Proxy Risk')
     expect(proxyCategory).toBeDefined()
@@ -255,7 +266,7 @@ describe('calculateIpScore', () => {
         },
         blacklistRecords: [
           { listed: true, listName: 'AbuseIPDB', listType: 'abuse', source: 'AbuseIPDB' },
-          { listed: true, listName: 'Spamhaus', listType: 'spam', source: 'Spamhaus' },
+          { listed: true, listName: 'Spamhaus', listType: 'spam', source: 'DNSBL' },
         ],
         networkQuality: null as unknown as NetworkQuality,
       }),
@@ -368,7 +379,8 @@ describe('calculateIpScore', () => {
     const noAbuseBreaks = noBlacklistResult.breakdown.find(c => c.category === 'Abuse Risk')
     const twoAbuseBreaks = twoBlacklistResult.breakdown.find(c => c.category === 'Abuse Risk')
 
-    expect(twoAbuseBreaks!.score).toBe(noAbuseBreaks!.score - 10)
+    expect(noAbuseBreaks!.score).not.toBeNull()
+    expect(twoAbuseBreaks!.score).toBe(noAbuseBreaks!.score! - 10)
     // Each blacklist hit should have a separate deduction
     const blacklistDeductions = twoAbuseBreaks!.deductions.filter(d => d.field !== 'confidenceScore')
     expect(blacklistDeductions.length).toBe(2)
@@ -390,6 +402,24 @@ describe('calculateIpScore', () => {
     expect(listedDeductions.length).toBe(1)
     expect(listedDeductions[0].amount).toBe(5)
     expect(listedDeductions[0].reason).toContain('AbuseIPDB')
+  })
+
+  it('marks incomplete DNSBL evidence uncertain without inventing a score deduction', () => {
+    const cleanKnownEvidence = calculateIpScore(buildCheckResult({
+      blacklistRecords: [{ listed: false, listName: 'Spamhaus ZEN', listType: 'spam', source: 'DNSBL' }],
+      dataSources: [{ name: 'DNSBL', status: 'success', latencyMs: 20, errorMessage: null }],
+    }))
+    const incomplete = calculateIpScore(buildCheckResult({
+      blacklistRecords: [{ listed: null, listName: 'Spamhaus ZEN', listType: 'spam', source: 'DNSBL' }],
+      dataSources: [{ name: 'DNSBL', status: 'error', latencyMs: 5000, errorMessage: 'lookup incomplete' }],
+    }))
+
+    expect(incomplete.isUncertain).toBe(true)
+    expect(incomplete.riskLevel).toBe('uncertain')
+    expect(incomplete.uncertaintyReason).toContain('DNSBL')
+    expect(incomplete.totalScore).toBe(cleanKnownEvidence.totalScore)
+    expect(incomplete.keyFindings).toContain('Blacklist results incomplete')
+    expect(incomplete.keyFindings).not.toContain('Not found on any blacklist')
   })
 
   // --- Edge cases ---

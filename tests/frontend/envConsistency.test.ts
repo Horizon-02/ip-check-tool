@@ -117,8 +117,8 @@ describe('collectBrowserSignals', () => {
   it('returns timezone info from the browser', () => {
     const signals = collectBrowserSignals()
     expect(signals.timezoneActual).toBe('America/New_York')
-    // Without ipTimezone, default to true to avoid false penalization
-    expect(signals.timezoneMatch).toBe(true)
+    // Missing comparison data stays unknown.
+    expect(signals.timezoneMatch).toBeNull()
     // timezoneExpected should fall back to browser timezone
     expect(signals.timezoneExpected).toBe('America/New_York')
   })
@@ -126,8 +126,8 @@ describe('collectBrowserSignals', () => {
   it('returns language info from the browser', () => {
     const signals = collectBrowserSignals()
     expect(signals.languageActual).toEqual(['en-US', 'en', 'zh-CN'])
-    // Without ipLanguages, default to true to avoid false penalization
-    expect(signals.languageMatch).toBe(true)
+    // Missing comparison data stays unknown.
+    expect(signals.languageMatch).toBeNull()
     // languageExpected should fall back to browser languages
     expect(signals.languageExpected).toEqual(['en-US', 'en', 'zh-CN'])
   })
@@ -144,9 +144,9 @@ describe('collectBrowserSignals', () => {
 
   it('has expected default values for network-related fields', () => {
     const signals = collectBrowserSignals()
-    expect(signals.dnsMatch).toBe(false)
-    expect(signals.dnsNote).toBe('DNS check pending; call detectDnsConsistency()')
-    expect(signals.webrtcMatch).toBe(false)
+    expect(signals.dnsMatch).toBeNull()
+    expect(signals.dnsNote).toBe('HTTPS exit comparison pending; DNS resolver is not measured')
+    expect(signals.webrtcMatch).toBeNull()
     expect(signals.webrtcNote).toBe('WebRTC check pending; call detectWebRtcIp()')
   })
 
@@ -190,9 +190,9 @@ describe('collectBrowserSignals', () => {
       expect(signals.languageMatch).toBe(true)
     })
 
-    it('returns true when given no expected languages (ipLanguages undefined) — avoids false penalization', () => {
+    it('keeps an unavailable language comparison unknown', () => {
       const signals = collectBrowserSignals()
-      expect(signals.languageMatch).toBe(true)
+      expect(signals.languageMatch).toBeNull()
     })
   })
 })

@@ -14,9 +14,15 @@ function ds(name: string, status: string, latencyMs: number, err?: string): Data
 }
 
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const resp = await fetch(url, init)
-  if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
+  const resp = await fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT) })
+  if (!resp.ok) throw Object.assign(new Error(`HTTP ${resp.status}`), { status: resp.status })
   return resp.json() as Promise<T>
+}
+
+function failureStatus(error: any): string {
+  if (error?.status === 429 || /\bHTTP 429\b/.test(error?.message ?? '')) return 'rate_limited'
+  if (error?.name === 'AbortError' || error?.name === 'TimeoutError') return 'timeout'
+  return 'error'
 }
 
 // ---- ipapi.co ----
@@ -28,7 +34,8 @@ export async function callIpapiCo(ip: string): Promise<{
     const data: any = await fetchJson(`https://ipapi.co/${ip}/json/`)
     const latency = Date.now() - start
     if (data.error) {
-      return { geo: { country: '', countryCode: '', region: '', city: '', latitude: null, longitude: null, timezone: '' }, asn: { asn: '', asnOrg: '', isp: '', org: null }, networkType: { type: 'unknown', confidence: 0, source: 'ipapi.co' }, proxyDetection: { isVpn: false, isProxy: false, isTor: false, isRelay: false, isHosting: false, isResidentialProxy: false, confidence: 0, source: 'ipapi.co', details: '' }, status: ds('ipapi.co', 'error', latency, data.reason) }
+      const status = /rate.?limit/i.test(String(data.reason ?? '')) ? 'rate_limited' : 'error'
+      return { geo: { country: '', countryCode: '', region: '', city: '', latitude: null, longitude: null, timezone: '' }, asn: { asn: '', asnOrg: '', isp: '', org: null }, networkType: { type: 'unknown', confidence: 0, source: 'ipapi.co' }, proxyDetection: { isVpn: false, isProxy: false, isTor: false, isRelay: false, isHosting: false, isResidentialProxy: false, confidence: 0, source: 'ipapi.co', details: '' }, status: ds('ipapi.co', status, latency, status === 'rate_limited' ? 'Provider rate limit' : 'Provider error') }
     }
     const sec = data.security
     return {
@@ -40,7 +47,8 @@ export async function callIpapiCo(ip: string): Promise<{
     }
   } catch (e: any) {
     const latency = Date.now() - start
-    return { geo: { country: '', countryCode: '', region: '', city: '', latitude: null, longitude: null, timezone: '' }, asn: { asn: '', asnOrg: '', isp: '', org: null }, networkType: { type: 'unknown', confidence: 0, source: 'ipapi.co' }, proxyDetection: { isVpn: false, isProxy: false, isTor: false, isRelay: false, isHosting: false, isResidentialProxy: false, confidence: 0, source: 'ipapi.co', details: '' }, status: ds('ipapi.co', 'error', latency, e.message) }
+    const status = failureStatus(e)
+    return { geo: { country: '', countryCode: '', region: '', city: '', latitude: null, longitude: null, timezone: '' }, asn: { asn: '', asnOrg: '', isp: '', org: null }, networkType: { type: 'unknown', confidence: 0, source: 'ipapi.co' }, proxyDetection: { isVpn: false, isProxy: false, isTor: false, isRelay: false, isHosting: false, isResidentialProxy: false, confidence: 0, source: 'ipapi.co', details: '' }, status: ds('ipapi.co', status, latency, status === 'rate_limited' ? 'HTTP 429' : status === 'timeout' ? 'Request timed out' : 'Request failed') }
   }
 }
 
@@ -77,15 +85,29 @@ export async function callAbuseIPDB(ip: string): Promise<{
   if (!key) return null
   const start = Date.now()
   try {
-    const resp = await fetch(`https://api.abuseipdb.com/api/v2/check?ipAddress=${ip}&maxAgeInDays=90`, { headers: { Key: key, Accept: 'application/json' } })
-    const json: any = await resp.json()
+    const resp = await fetch(`https://api.abuseipdb.com/api/v2/check?ipAddress=${encodeURIComponent(ip)}&maxAgeInDays=90`, {
+      headers: { Key: key, Accept: 'application/json' }, signal: AbortSignal.timeout(TIMEOUT),
+    })
     const latency = Date.now() - start
+    if (!resp.ok) {
+      return { abuseRecord: null, blacklistRecords: [], status: ds('AbuseIPDB', 'error', latency, `HTTP ${resp.status}`) }
+    }
+    const json: any = await resp.json()
     const record = json?.data
-    const abuseRecord: AbuseRecord = { confidenceScore: record?.abuseConfidenceScore ?? 0, totalReports: record?.totalReports ?? 0, lastReportedAt: record?.lastReportedAt ?? null, categories: [], source: 'AbuseIPDB' }
+    if (Array.isArray(json?.errors) && json.errors.length > 0) {
+      return { abuseRecord: null, blacklistRecords: [], status: ds('AbuseIPDB', 'error', latency, 'AbuseIPDB returned an error') }
+    }
+    if (!record || typeof record !== 'object' || Array.isArray(record)
+      || !Number.isInteger(record.abuseConfidenceScore) || record.abuseConfidenceScore < 0 || record.abuseConfidenceScore > 100
+      || !Number.isSafeInteger(record.totalReports) || record.totalReports < 0
+      || (record.lastReportedAt !== undefined && record.lastReportedAt !== null && typeof record.lastReportedAt !== 'string')) {
+      return { abuseRecord: null, blacklistRecords: [], status: ds('AbuseIPDB', 'error', latency, 'Invalid AbuseIPDB response') }
+    }
+    const abuseRecord: AbuseRecord = { confidenceScore: record.abuseConfidenceScore, totalReports: record.totalReports, lastReportedAt: record.lastReportedAt ?? null, categories: [], source: 'AbuseIPDB' }
     return { abuseRecord, blacklistRecords: [{ listed: record?.abuseConfidenceScore > 0, listName: 'AbuseIPDB', listType: 'abuse', source: 'AbuseIPDB' }], status: ds('AbuseIPDB', 'success', latency) }
   } catch (e: any) {
     const latency = Date.now() - start
-    return { abuseRecord: null, blacklistRecords: [], status: ds('AbuseIPDB', 'error', latency, e.message) }
+    return { abuseRecord: null, blacklistRecords: [], status: ds('AbuseIPDB', 'error', latency, 'Request failed') }
   }
 }
 
@@ -94,75 +116,61 @@ const DNSBL_LIST = [
   { name: 'Spamhaus ZEN', zone: 'zen.spamhaus.org', type: 'spam' },
   { name: 'Barracuda', zone: 'b.barracudacentral.org', type: 'spam' },
   { name: 'SpamCop', zone: 'bl.spamcop.net', type: 'spam' },
-  { name: 'Sorbs', zone: 'dnsbl.sorbs.net', type: 'spam' },
   { name: 'SURBL (multi)', zone: 'multi.surbl.org', type: 'phishing' },
-  { name: 'Tor Exit Node', zone: 'dnsel.torproject.org', type: 'tor' },
 ]
+const TOR_EXIT_NODE_UNKNOWN: BlacklistRecord = {
+  listed: null, listName: 'Tor Exit Node', listType: 'tor', source: 'DNSBL',
+}
 
 function reverseIp4(ip: string): string { return ip.split('.').reverse().join('.') }
 
-function reverseIp6(ip: string): string {
-  // Expand :: to full form, then reverse nibbles
-  try {
-    const parts = ip.split(':')
-    const expanded: string[] = []
-    for (const part of parts) {
-      if (part === '') {
-        // :: compression — fill to 8 groups
-        const fill = 8 - parts.filter(p => p !== '').length
-        for (let i = 0; i <= fill; i++) expanded.push('0000')
-      } else {
-        expanded.push(part.padStart(4, '0'))
-      }
-    }
-    return expanded.join('').split('').reverse().join('.')
-  } catch {
-    return ''
-  }
+function classifyDnsblAnswer(data: any, providerName: string): boolean | null {
+  if (!data || !Number.isInteger(data.Status)) return null
+  if (data.Status === 3) return false
+  if (data.Status !== 0) return null
+  if (data.Answer === undefined) return false
+  if (!Array.isArray(data.Answer)) return null
+  if (data.Answer.length === 0) return false
+
+  const answers = data.Answer as Array<{ type?: unknown; data?: unknown }>
+  if (answers.some(answer => answer.type !== 1 || typeof answer.data !== 'string')) return null
+  const addresses = answers.map(answer => answer.data as string)
+  if (addresses.some(address => !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(address)
+    || address.split('.').some(octet => Number(octet) > 255))) return null
+
+  // These provider return codes indicate resolver/query errors, not listings.
+  if (providerName === 'Spamhaus ZEN' && addresses.some(address => address.startsWith('127.255.255.'))) return null
+  if (providerName === 'SURBL (multi)' && addresses.includes('127.0.0.1')) return null
+
+  return addresses.every(address => address.startsWith('127.')) ? true : null
 }
 
 export async function callDnsbl(ip: string): Promise<{
   blacklistRecords: BlacklistRecord[]; status: DataSourceInfo
 }> {
   const start = Date.now()
-  const results: BlacklistRecord[] = []
 
   if (ip.includes(':')) {
-    // IPv6 DNSBL via DoH
-    const reversed = reverseIp6(ip)
-    if (!reversed || reversed.length < 60) {
-      results.push(...DNSBL_LIST.map(p => ({ listed: false, listName: p.name, listType: p.type, source: 'DNSBL' })))
-      return { blacklistRecords: results, status: ds('DNSBL', 'not_configured', 0, 'IPv6 reverse failed') }
-    }
-    const lookups = DNSBL_LIST.map(async (provider) => {
-      const url = `https://dns.google/resolve?name=${reversed}.${provider.zone}&type=AAAA`
-      try {
-        const data: any = await fetchJson(url)
-        const listed = data.Answer?.some((a: any) => a.data?.startsWith?.('::'))
-        results.push({ listed: !!listed, listName: provider.name, listType: provider.type, source: 'DNSBL' })
-      } catch {
-        results.push({ listed: false, listName: provider.name, listType: provider.type, source: 'DNSBL' })
-      }
-    })
-    await Promise.allSettled(lookups)
-    const latency = Date.now() - start
-    return { blacklistRecords: results, status: ds('DNSBL', 'success', latency) }
+    return { blacklistRecords: [{ ...TOR_EXIT_NODE_UNKNOWN }], status: ds('DNSBL', 'not_configured', Date.now() - start, 'IPv6 DNSBL checks are unsupported') }
   }
 
   const reversed = reverseIp4(ip)
-  const lookups = DNSBL_LIST.map(async (provider) => {
+  const lookups = DNSBL_LIST.map(async (provider): Promise<BlacklistRecord> => {
     const url = `https://dns.google/resolve?name=${reversed}.${provider.zone}&type=A`
     try {
       const data: any = await fetchJson(url)
-      const listed = data.Answer?.some((a: any) => a.data?.startsWith?.('127.'))
-      results.push({ listed: !!listed, listName: provider.name, listType: provider.type, source: 'DNSBL' })
+      return { listed: classifyDnsblAnswer(data, provider.name), listName: provider.name, listType: provider.type, source: 'DNSBL' }
     } catch {
-      results.push({ listed: false, listName: provider.name, listType: provider.type, source: 'DNSBL' })
+      return { listed: null, listName: provider.name, listType: provider.type, source: 'DNSBL' }
     }
   })
-  await Promise.allSettled(lookups)
+  const results = [...await Promise.all(lookups), { ...TOR_EXIT_NODE_UNKNOWN }]
   const latency = Date.now() - start
-  return { blacklistRecords: results, status: ds('DNSBL', 'success', latency) }
+  const unknownCount = results.filter(record => record.listed === null).length
+  const status = unknownCount > 0
+    ? ds('DNSBL', 'error', latency, `${unknownCount}/${results.length} checks incomplete`)
+    : ds('DNSBL', 'success', latency)
+  return { blacklistRecords: results, status }
 }
 
 // ---- ip-api.com — free tier, no key, 45 req/min — fallback for ipapi.co ----
@@ -194,14 +202,19 @@ export async function callIpApiCom(ip: string): Promise<{
 }
 
 // ---- Network quality ----
-export async function fetchNetworkQuality(): Promise<{
-  networkQuality: { latencyMs: number | null; packetLoss: number | null; ipv4Supported: boolean; ipv6Supported: boolean; connectivityScore: number }; status: DataSourceInfo
+export async function fetchNetworkQuality(visitorEvidence = false): Promise<{
+  networkQuality: { latencyMs: number | null; packetLoss: number | null; ipv4Supported: boolean | null; ipv6Supported: boolean | null; connectivityScore: number | null; measurementScope?: string }; status: DataSourceInfo
 }> {
+  if (visitorEvidence) return {
+    networkQuality: { latencyMs: null, packetLoss: null, ipv4Supported: null, ipv6Supported: null, connectivityScore: null, measurementScope: 'not-measured' },
+    status: ds('Network', 'not_configured', 0, 'Target IP network quality cannot be inferred from a server HTTP request'),
+  }
   const start = Date.now()
   let latencyMs: number | null = null
   try {
     const t0 = Date.now()
-    await fetch('https://httpbin.org/ip')
+    const response = await fetch('https://httpbin.org/ip', { signal: AbortSignal.timeout(TIMEOUT) })
+    if (!response.ok) throw new Error('Network measurement endpoint failed')
     latencyMs = Date.now() - t0
   } catch { latencyMs = null }
   const latency = Date.now() - start

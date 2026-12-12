@@ -18,20 +18,29 @@ function isValidIPv4(ip: string): boolean {
 }
 
 function isValidIPv6(ip: string): boolean {
-  // Handle IPv4-mapped IPv6
-  if (ip.startsWith('::ffff:')) {
-    const v4 = ip.slice(7)
-    return isValidIPv4(v4)
+  return ipv6Words(ip) !== null
+}
+
+function ipv6Words(ip: string): number[] | null {
+  // RFC 4291: eight words; one :: must stand for at least one word.
+  let normalized = ip
+  if (ip.includes('.')) {
+    const split = ip.lastIndexOf(':')
+    const v4 = ip.slice(split + 1)
+    if (split < 0 || !isValidIPv4(v4)) return null
+    const bytes = v4.split('.').map(Number)
+    normalized = ip.slice(0, split + 1) + (bytes[0] * 256 + bytes[1]).toString(16)
+      + ':' + (bytes[2] * 256 + bytes[3]).toString(16)
   }
-  if (ip === '::' || ip === '::0') return true
-  // Count segments — compressed form has :: once or not at all
-  if ((ip.match(/::/g) || []).length > 1) return false
-  const parts = ip.split(':')
-  if (parts.length < 2 || parts.length > 8) return false
-  return parts.every((part) => {
-    if (part === '') return true // :: compression
-    return /^[0-9a-f]{1,4}$/i.test(part)
-  })
+  const halves = normalized.split('::')
+  if (halves.length > 2) return null
+  const left = halves[0] ? halves[0].split(':') : []
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : []
+  const parts = [...left, ...right]
+  if (!parts.every(word => /^[0-9a-f]{1,4}$/i.test(word))) return null
+  if (halves.length === 1 && parts.length !== 8) return null
+  if (halves.length === 2 && parts.length >= 8) return null
+  return [...left, ...Array(8 - parts.length).fill('0'), ...right].map(word => parseInt(word, 16))
 }
 
 /**
@@ -46,15 +55,14 @@ export function isPublicIp(ip: string): boolean {
   }
 
   if (ip.includes(':')) {
-    // IPv6 checks
-    const lower = ip.toLowerCase()
-    if (lower === '::' || lower === '::0' || lower === '0:0:0:0:0:0:0:0') return false
-    if (lower === '::1' || lower === '0:0:0:0:0:0:0:1') return false
-    if (lower.startsWith('fe80')) return false
-    if (lower.startsWith('fec0')) return false
-    if (lower.startsWith('fc') || lower.startsWith('fd')) return false
-    if (lower.startsWith('ff')) return false
-    if (lower.startsWith('2001:db8')) return false
+    const words = ipv6Words(ip)!
+    if (words.slice(0, 5).every(word => word === 0) && words[5] === 0xffff) {
+      return isPublicIp([words[6] >> 8, words[6] & 255, words[7] >> 8, words[7] & 255].join('.'))
+    }
+    if (words.slice(0, 6).every(word => word === 0)) return false
+    if ((words[0] & 0xffc0) === 0xfe80 || (words[0] & 0xffc0) === 0xfec0) return false
+    if ((words[0] & 0xfe00) === 0xfc00 || (words[0] & 0xff00) === 0xff00) return false
+    if (words[0] === 0x2001 && words[1] === 0xdb8) return false
     return true
   }
 

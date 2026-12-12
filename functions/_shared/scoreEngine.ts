@@ -1,5 +1,5 @@
 // Simplified scoring engine for Cloudflare Functions
-import type { NetworkTypeInfo, ProxyDetection, AbuseRecord, BlacklistRecord, DataSourceInfo, RiskLevel } from './types'
+import type { DataSourceInfo, RiskLevel } from './types'
 
 export function calculateScore(check: any): any {
   const deductions: any[] = []
@@ -39,6 +39,7 @@ export function calculateScore(check: any): any {
   const envScore = 5
 
   // Network quality (0-10)
+  const networkIncomplete = check.measurementSchema === 2 && check.networkQuality?.measurementScope !== 'visitor'
   let nqScore = 10
   if (check.networkQuality?.latencyMs) {
     if (check.networkQuality.latencyMs > 300) { nqScore -= 5 } else if (check.networkQuality.latencyMs > 150) { nqScore -= 2 }
@@ -48,9 +49,18 @@ export function calculateScore(check: any): any {
   const total = geoScore + ntScore + proxyScore + abuseScore + envScore + nqScore
 
   // Uncertainty check
-  const failedCount = (check.dataSources ?? []).filter((d: DataSourceInfo) => d.status === 'error' || d.status === 'timeout').length
+  const failedCount = (check.dataSources ?? []).filter((d: DataSourceInfo) => d.status === 'error' || d.status === 'timeout' || d.status === 'rate_limited').length
   const totalSources = (check.dataSources ?? []).length
-  const isUncertain = totalSources > 0 && failedCount / totalSources > 0.5
+  const dnsblSource = (check.dataSources ?? []).find((d: DataSourceInfo) => d.name === 'DNSBL')
+  const abuseSource = (check.dataSources ?? []).find((d: DataSourceInfo) => d.name === 'AbuseIPDB')
+  const dnsblRecords = (check.blacklistRecords ?? []).filter((record: any) => record.source === 'DNSBL')
+  const dnsblIncomplete = dnsblRecords.some((record: any) => record.listed === null)
+    || Boolean(dnsblSource
+      ? dnsblSource.status !== 'success' || dnsblRecords.length === 0
+      : totalSources > 0)
+  const abuseIncomplete = check.abuseRecord == null || Boolean(abuseSource && abuseSource.status !== 'success')
+  const criticalEvidenceIncomplete = dnsblIncomplete || abuseIncomplete
+  const isUncertain = (totalSources > 0 && failedCount / totalSources > 0.5) || criticalEvidenceIncomplete || networkIncomplete
 
   let riskLevel: RiskLevel = 'not_recommended'
   if (isUncertain) riskLevel = 'uncertain'
@@ -69,7 +79,7 @@ export function calculateScore(check: any): any {
   }
 
   return {
-    totalScore: Math.max(0, Math.min(100, total)),
+    totalScore: networkIncomplete ? null : Math.max(0, Math.min(100, total)),
     riskLevel,
     breakdown: [
       { category: 'Geo Trust', categoryZh: '地理位置可信度', maxScore: 15, score: geoScore, deductions: deductions.filter(d => ['geo'].includes(d.source)) },
@@ -77,13 +87,20 @@ export function calculateScore(check: any): any {
       { category: 'Proxy Risk', categoryZh: '代理风险', maxScore: 25, score: proxyScore, deductions: deductions.filter(d => ['isVpn', 'isProxy', 'isTor', 'isHosting', 'isRelay', 'isResidentialProxy'].includes(d.field)) },
       { category: 'Abuse Risk', categoryZh: '滥用风险', maxScore: 25, score: abuseScore, deductions: deductions.filter(d => d.field === 'confidenceScore' || (d.source === 'DNSBL' || d.source === 'AbuseIPDB')) },
       { category: 'Environment Consistency', categoryZh: '环境一致性（信息参考）', maxScore: 5, score: 5, deductions: [] },
-      { category: 'Network Quality', categoryZh: '网络质量', maxScore: 10, score: nqScore, deductions: [] },
+      { category: 'Network Quality', categoryZh: '网络质量', maxScore: 10, score: networkIncomplete ? null : nqScore, deductions: [] },
     ],
-    keyFindings: [`Score: ${total}/100`, riskLevel],
-    keyFindingsZh: [`评分: ${total}/100`, riskLevel],
+    keyFindings: [networkIncomplete ? 'Overall score unavailable because network quality is unmeasured' : `Score: ${total}/100`, riskLevel],
+    keyFindingsZh: [networkIncomplete ? '网络质量尚未测量，暂不提供综合分数' : `评分: ${total}/100`, riskLevel],
     recommendation: recMap[riskLevel],
     recommendationZh: recMap[riskLevel],
     isUncertain,
-    uncertaintyReason: isUncertain ? `${failedCount}/${totalSources} data sources failed` : null,
+    uncertaintyReason: networkIncomplete ? 'Network quality is unmeasured for the checked IP' : isUncertain
+      ? failedCount / Math.max(totalSources, 1) > 0.5
+        ? `${failedCount}/${totalSources} data sources failed`
+        : `Critical abuse/DNSBL evidence is incomplete: ${[
+          ...(abuseIncomplete ? ['AbuseIPDB'] : []),
+          ...(dnsblIncomplete ? ['DNSBL'] : []),
+        ].join(', ')}`
+      : null,
   }
 }

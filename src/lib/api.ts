@@ -83,12 +83,25 @@ export async function fetchCurrentIp(signal?: AbortSignal): Promise<IpCheckRespo
 }
 
 export async function checkIpScore(ip?: string, signal?: AbortSignal, consistency?: ConsistencyCheck): Promise<IpCheckResponse> {
-  return apiFetch<IpCheckResponse>('/api/ip-check/score', {
+  const result = await apiFetch<IpCheckResponse>('/api/ip-check/score', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ...(ip ? { ip: ip.trim() } : {}), consistency: consistency ?? null }),
+    body: JSON.stringify({ ...(ip ? { ip: ip.trim() } : {}), consistency: consistency ?? null, measurementSchema: 2 }),
     signal,
   })
+  if (result.measurementSchema !== 2) {
+    result.measurementSchema = 2
+    result.networkQuality = { latencyMs: null, packetLoss: null, ipv4Supported: null, ipv6Supported: null, connectivityScore: null, measurementScope: 'not-measured' }
+    result.score = { ...result.score, totalScore: null, riskLevel: 'uncertain', isUncertain: true,
+      uncertaintyReason: 'Network quality is unmeasured for the checked IP',
+      keyFindings: result.score.keyFindings.filter(item => !/^(Score|Overall score):/.test(item)).concat('Overall score unavailable because network quality is unmeasured'),
+      keyFindingsZh: result.score.keyFindingsZh.filter(item => !/^(评分|综合评分)[：:]/.test(item)).concat('网络质量尚未测量，暂不提供综合分数'),
+      recommendation: 'Network quality is unmeasured; no complete score can be provided.',
+      recommendationZh: '网络质量尚未测量，暂不提供综合分数。',
+      breakdown: result.score.breakdown.map(item => item.category === 'Network Quality' ? { ...item, score: null } : item) }
+    result.dataSources = result.dataSources.map(item => item.name === 'Network' ? { ...item, status: 'not_configured', latencyMs: 0, errorMessage: 'Legacy endpoint measured server egress rather than checked IP' } : item)
+  }
+  return result
 }
 
 export async function fetchReputation(

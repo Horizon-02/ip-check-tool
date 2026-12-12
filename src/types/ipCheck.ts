@@ -51,31 +51,32 @@ export interface AbuseRecord {
 }
 
 export interface BlacklistRecord {
-  listed: boolean
+  listed: boolean | null
   listName: string
   listType: string
   source: string
 }
 
 export interface ConsistencyCheck {
-  timezoneMatch: boolean
+  timezoneMatch: boolean | null
   timezoneExpected: string
   timezoneActual: string
-  languageMatch: boolean
+  languageMatch: boolean | null
   languageExpected: string[]
   languageActual: string[]
-  dnsMatch: boolean
+  dnsMatch: boolean | null
   dnsNote: string
-  webrtcMatch: boolean
+  webrtcMatch: boolean | null
   webrtcNote: string
 }
 
 export interface NetworkQuality {
   latencyMs: number | null
   packetLoss: number | null
-  ipv4Supported: boolean
-  ipv6Supported: boolean
-  connectivityScore: number
+  ipv4Supported: boolean | null
+  ipv6Supported: boolean | null
+  connectivityScore: number | null
+  measurementScope?: 'not-measured' | 'visitor'
 }
 
 export type RiskLevel =
@@ -90,7 +91,7 @@ export interface ScoreBreakdown {
   category: string
   categoryZh: string
   maxScore: number
-  score: number
+  score: number | null
   deductions: ScoreDeduction[]
 }
 
@@ -103,7 +104,7 @@ export interface ScoreDeduction {
 }
 
 export interface IpScoreResult {
-  totalScore: number
+  totalScore: number | null
   riskLevel: RiskLevel
   breakdown: ScoreBreakdown[]
   keyFindings: string[]
@@ -124,6 +125,7 @@ export interface DataSourceInfo {
 }
 
 export interface IpCheckResponse {
+  measurementSchema?: 2
   ip: string
   geo: GeoLocation
   asn: AsnInfo
